@@ -84,10 +84,9 @@
       return waitFor(quotaWaiters, null);
     },
     setting: (key, value) => post({ t: 'setting', key, value }),
-    // The native shell tracks the gesture from GTK's own pointer events (a
-    // layer surface's page never receives a usable motion stream), so the page
-    // only keeps its own feedback animation.
-    drag: () => {},
+    // Only a signal: the shell owns the geometry (GTK supplies the motion
+    // stream), but the page's press/release are the reliable edge events.
+    drag: phase => post({ t: phase === 'start' ? 'drag-start' : 'drag-end' }),
     // The input region already decided where the pointer can land, so there is
     // nothing to toggle per hover the way Electron has to.
     interactive: () => {},

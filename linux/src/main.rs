@@ -76,6 +76,8 @@ struct Host {
     /// feedback loop between the dock height and the window height.
     content_height_for: Option<u32>,
     native_drag: Option<NativeDrag>,
+    /// Latest pointer position inside the surface, from GTK motion events.
+    pointer: (f64, f64),
     momentum: Option<Momentum>,
     commands: Sender<BackendCommand>,
 }
@@ -382,64 +384,95 @@ fn close_menu(host: &Host) {
     bridge::emit(&host.view, "menu", &Value::Null);
 }
 
-/// Press/move/release from GTK itself: WebKit's own gesture controllers claim
-/// button sequences before plain `button-press-event` handlers run, so the
-/// press comes from a competing `GestureMultiPress` while motion arrives
-/// through the normal signal.
+fn start_drag(host: &Rc<RefCell<Host>>, x: f64, y: f64) {
+    let mut host = host.borrow_mut();
+    if host.settings.locked || host.native_drag.is_some() {
+        return;
+    }
+    if std::env::var_os("DAFEIYU_DEBUG").is_some() {
+        eprintln!("drag: press at {x:.0},{y:.0} margins {:?}", host.position);
+    }
+    host.momentum = None;
+    host.native_drag = Some(NativeDrag {
+        origin: (x, y),
+        base: host.position,
+        active: false,
+        tracker: VelocityTracker::new(),
+    });
+}
+
+fn update_drag(host: &Rc<RefCell<Host>>, x: f64, y: f64) {
+    let mut host = host.borrow_mut();
+    let Some(drag) = host.native_drag.as_mut() else { return };
+    if !drag.active {
+        if (x - drag.origin.0).hypot(y - drag.origin.1) <= 5.0 {
+            return;
+        }
+        drag.active = true;
+        if std::env::var_os("DAFEIYU_DEBUG").is_some() {
+            eprintln!("drag: start at {x:.0},{y:.0}");
+        }
+    }
+    drag.tracker.push(monotonic_ms(), x, y);
+    let target = (drag.base.0 + (x - drag.origin.0), drag.base.1 + (y - drag.origin.1));
+    move_to(&mut host, target.0, target.1);
+}
+
+fn finish_drag(host: &Rc<RefCell<Host>>) {
+    let mut host = host.borrow_mut();
+    let Some(drag) = host.native_drag.take() else { return };
+    if !drag.active {
+        return;
+    }
+    let now = monotonic_ms();
+    let (vx, vy) = drag.tracker.velocity(now);
+    if std::env::var_os("DAFEIYU_DEBUG").is_some() {
+        eprintln!("drag: release v=({vx:.0},{vy:.0}) at {:?}", host.position);
+    }
+    if drag.tracker.is_recent(now) && (vx.abs() > 200.0 || vy.abs() > 200.0) {
+        let (x, y) = host.position;
+        host.momentum = Some(Momentum::new(x, y, vx, vy, now));
+    }
+    persist(&mut host);
+}
+
+/// Drag and throw. Two independent entry points, because WebKit claims button
+/// sequences with its own gesture controllers on the widget: a competing
+/// `GestureMultiPress` on the web view, plus the toplevel GdkWindow's own
+/// button signal. Whichever sees the press starts the gesture; the other is
+/// ignored while one is active. Motion arrives through the widget signal, which
+/// does reach us.
 fn wire_native_drag(host: &Rc<RefCell<Host>>, view: &webkit2gtk::WebView) {
-    view.add_events(gtk::gdk::EventMask::POINTER_MOTION_MASK);
+    view.add_events(
+        gtk::gdk::EventMask::BUTTON_PRESS_MASK
+            | gtk::gdk::EventMask::BUTTON_RELEASE_MASK
+            | gtk::gdk::EventMask::POINTER_MOTION_MASK,
+    );
 
     let press = gtk::GestureMultiPress::new(view);
     press.set_button(1);
+    // WebKit's own controllers claim button sequences in the bubble phase, so
+    // run ours in the capture phase to see the press first.
     {
-        let host = host.clone();
-        press.connect_pressed(move |_gesture, _n_press, x, y| {
-            let mut host = host.borrow_mut();
-            if host.settings.locked {
-                return;
-            }
-            host.momentum = None;
-            host.native_drag = Some(NativeDrag {
-                origin: (x, y),
-                base: host.position,
-                active: false,
-                tracker: VelocityTracker::new(),
-            });
-        });
+        use gtk::prelude::EventControllerExt;
+        let controller: &gtk::EventController = press.upcast_ref();
+        controller.set_propagation_phase(gtk::PropagationPhase::Capture);
     }
     {
         let host = host.clone();
-        press.connect_released(move |_gesture, _n_press, _x, _y| {
-            let mut host = host.borrow_mut();
-            let Some(drag) = host.native_drag.take() else { return };
-            if !drag.active {
-                return;
-            }
-            let now = monotonic_ms();
-            let (vx, vy) = drag.tracker.velocity(now);
-            if drag.tracker.is_recent(now) && (vx.abs() > 200.0 || vy.abs() > 200.0) {
-                let (x, y) = host.position;
-                host.momentum = Some(Momentum::new(x, y, vx, vy, now));
-            }
-            persist(&mut host);
-        });
+        press.connect_pressed(move |_gesture, _n_press, x, y| start_drag(&host, x, y));
+    }
+    {
+        let host = host.clone();
+        press.connect_released(move |_gesture, _n_press, _x, _y| finish_drag(&host));
     }
 
     {
         let host = host.clone();
         view.connect_motion_notify_event(move |_view, event| {
             let (x, y) = event.position();
-            let mut host = host.borrow_mut();
-            let Some(drag) = host.native_drag.as_mut() else { return gtk::glib::Propagation::Proceed };
-            if !drag.active {
-                if (x - drag.origin.0).hypot(y - drag.origin.1) <= 5.0 {
-                    return gtk::glib::Propagation::Proceed;
-                }
-                drag.active = true;
-            }
-            drag.tracker.push(monotonic_ms(), x, y);
-            let target = (drag.base.0 + (x - drag.origin.0), drag.base.1 + (y - drag.origin.1));
-            move_to(&mut host, target.0, target.1);
+            host.borrow_mut().pointer = (x, y);
+            update_drag(&host, x, y);
             gtk::glib::Propagation::Proceed
         });
     }
@@ -610,6 +643,11 @@ fn handle_message(host: Rc<RefCell<Host>>, source: &webkit2gtk::WebView, message
                 layer::set_input_region(&window, &rects);
             }
         }
+        "drag-start" => {
+            let pointer = host.borrow().pointer;
+            start_drag(&host, pointer.0, pointer.1);
+        }
+        "drag-end" => finish_drag(&host),
         "ready" => {
             let host_ref = host.borrow();
             let state = snapshot(&host_ref);
@@ -719,6 +757,7 @@ fn main() {
         content_height: None,
         content_height_for: None,
         native_drag: None,
+        pointer: (0.0, 0.0),
         momentum: None,
         commands: command_tx.clone(),
     }));
@@ -809,12 +848,14 @@ fn main() {
     // Scripted smoke test: `DAFEIYU_SELFTEST=1 BlueDaFeiYu` drives the same
     // page API a pointer would, so a headless run can check the overlay.
     if std::env::var_os("DAFEIYU_SELFTEST").is_some() {
-        let steps: [(u32, &str); 5] = [
-            (4, "window.pet.play('凭空生花');"),
-            (8, "window.pet.menu();"),
-            (12, "window.pet.setting('size', 560);"),
-            (14, "window.pet.panel();"),
-            (20, "window.pet.setting('paused', true);"),
+        let steps: [(u32, &str); 7] = [
+            (3, "window.pet.drag('start');"),
+            (5, "window.pet.drag('end');"),
+            (7, "window.pet.play('凭空生花');"),
+            (10, "window.pet.menu();"),
+            (13, "window.pet.setting('size', 560);"),
+            (15, "window.pet.panel();"),
+            (21, "window.pet.setting('paused', true);"),
         ];
         for (seconds, script) in steps {
             let host = host.clone();
