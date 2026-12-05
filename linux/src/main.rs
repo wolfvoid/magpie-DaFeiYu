@@ -537,6 +537,11 @@ fn handle_message(host: Rc<RefCell<Host>>, source: &webkit2gtk::WebView, message
             if std::env::var_os("DAFEIYU_NO_INPUT_REGION").is_some() {
                 return;
             }
+            // An empty region would make the pet completely unclickable, so a
+            // page that has not measured anything yet keeps the whole surface.
+            if rects.is_empty() {
+                return;
+            }
             if let Some(window) = host.window.window() {
                 layer::set_input_region(&window, &rects);
             }

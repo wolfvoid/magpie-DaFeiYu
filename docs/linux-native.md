@@ -49,6 +49,7 @@ DAFEIYU_ROOT="$PWD" ./linux/target/release/BlueDaFeiYu
 | `DAFEIYU_ROOT` | 指定 `src/`、`assets/` 所在目录 |
 | `DAFEIYU_DEBUG=1` | 把 `window.pet` 消息打到 stderr |
 | `DAFEIYU_SELFTEST=1` | 脚本化冒烟：播动作、开菜单、改大小、开面板、暂停 |
+| `DAFEIYU_NO_INPUT_REGION=1` | 不设置输入区域（整个 surface 都接收点击，仅排查用） |
 | `MAGPIE_API_KEY` | 覆盖本机网关 token（与 Electron 版同一规则） |
 
 设置沿用 Electron 版的路径：`$XDG_CONFIG_HOME/BlueDaFeiYu-Codex/settings.json`（缺省 `~/.config/BlueDaFeiYu-Codex/settings.json`），两个外壳共用同一份设置。
