@@ -24,8 +24,6 @@
   let snapshot = null;
   let lastQuota = null;
   let origin = { x: 0, y: 0 };
-  let dragging = false;
-  let dragPointer = null;
   let lastRects = '';
   let menuElement = null;
 
@@ -86,15 +84,10 @@
       return waitFor(quotaWaiters, null);
     },
     setting: (key, value) => post({ t: 'setting', key, value }),
-    // The shim already tracks the gesture; `pet.mjs` only announces its own
-    // state change, so keep this idempotent.
-    drag: phase => {
-      if (phase === 'start' && dragPointer) beginDrag({ x: dragPointer.startX, y: dragPointer.startY });
-      if (phase !== 'start' && dragging) {
-        dragging = false;
-        post({ t: 'drag-end', t: performance.now() });
-      }
-    },
+    // The native shell tracks the gesture from GTK's own pointer events (a
+    // layer surface's page never receives a usable motion stream), so the page
+    // only keeps its own feedback animation.
+    drag: () => {},
     // The input region already decided where the pointer can land, so there is
     // nothing to toggle per hover the way Electron has to.
     interactive: () => {},
@@ -121,41 +114,6 @@
       });
     } catch (error) { /* the shim below still tracks drags */ }
   }
-
-  const DRAG_THRESHOLD = 5;
-
-  const beginDrag = start => {
-    if (dragging) return;
-    dragging = true;
-    post({ t: 'drag-start', x: start.x, y: start.y });
-  };
-
-  window.addEventListener('pointerdown', event => {
-    if (event.button !== 0) return;
-    dragPointer = { startX: event.clientX, startY: event.clientY, x: event.clientX, y: event.clientY };
-    dragging = false;
-  }, true);
-
-  window.addEventListener('pointermove', event => {
-    if (!dragPointer) return;
-    if (!dragging) {
-      if (Math.hypot(event.clientX - dragPointer.startX, event.clientY - dragPointer.startY) <= DRAG_THRESHOLD) return;
-      beginDrag({ x: dragPointer.startX, y: dragPointer.startY });
-    }
-    const dx = event.clientX - dragPointer.x;
-    const dy = event.clientY - dragPointer.y;
-    if (!dx && !dy) return;
-    dragPointer.x = event.clientX;
-    dragPointer.y = event.clientY;
-    post({ t: 'drag-move', dx, dy, t: performance.now() });
-  }, true);
-
-  window.addEventListener('pointerup', () => {
-    dragPointer = null;
-    if (!dragging) return;
-    dragging = false;
-    post({ t: 'drag-end', t: performance.now() });
-  }, true);
 
   // ---- click-through input region -------------------------------------------
 

@@ -7,7 +7,7 @@ Electron 在原生 Wayland 下不能被定位，`setIgnoreMouseEvents` 在 Linux
 | Electron 版 | 原生外壳 |
 | --- | --- |
 | `BrowserWindow`（xdg_toplevel，会进窗口列表/被平铺） | `zwlr_layer_surface_v1` 覆盖层，不是窗口 |
-| `setPosition()` | layer-shell 边距（锚定左上角，改 margin 即移动） |
+| `setPosition()` 与主进程轮询光标算拖拽 | layer-shell 边距（锚定左上角，改 margin 即移动）；拖拽由 GTK 的 `GestureMultiPress` + `motion-notify` 驱动，因为页面在 layer surface 上拿不到可用的移动事件流 |
 | `setIgnoreMouseEvents(true, { forward: true })` | `wl_surface.set_input_region()`，按实际绘制内容计算矩形 |
 | `preload.cjs` + IPC | 注入的 `preload.js`：`window.webkit.messageHandlers.pet` ⇄ `window.pet` |
 | 主进程读 `127.0.0.1:3425` | `src/magpie.rs`（`src/magpie.mjs` 的 Rust 移植） |
@@ -67,7 +67,9 @@ DAFEIYU_ROOT="$PWD" ./linux/target/release/BlueDaFeiYu
 - 陪伴面板：layer-shell 居中面板，显示真实额度与重置时间
 - 点击穿透实现：`WAYLAND_DEBUG=1` 抓到 `wl_compositor.create_region` / `wl_region.add(x,y,w,h)` / `wl_surface.set_input_region()`，坐标来自页面实测矩形
 
-**没能验证**（余下唯一空缺）：真实的指针点击与拖拽。这台机器没有 `/dev/uinput`，`xdotool` 的 XTEST 合成事件不会转发给原生 Wayland 客户端，`hyprctl dispatch movecursor` 只移动光标不产生按钮事件，所以无法自动注入点击。拖拽/甩动逻辑本身有单元测试（`linux/src/drag.rs`），指针事件路径（`pointerdown`/`pointermove` → `drag-start`/`drag-move` → 改 margin）是照 `src/pet.mjs` 现有流程写的，但需要在有真实输入的环境里过一遍。
+- 指针：点击（换动作、底栏按钮、菜单项）与按住拖动都可用；拖动由 GTK 手势驱动
+
+**没能验证**：甩出后的动量弹跳。这台机器没有 `/dev/uinput`，`xdotool` 的 XTEST 合成事件不会转发给原生 Wayland 客户端，`hyprctl dispatch movecursor` 只移动光标不产生按钮事件，所以"快速拖到边缘松手会不会弹跳"只能靠手动试；数学部分（16ms 步进、`vx*-0.65`/`vy*-0.55` 反弹、4.5 秒或低速停止）在 `linux/src/drag.rs` 有单元测试。
 
 ## 已知限制
 

@@ -38,11 +38,16 @@ enum BackendCommand {
     RefreshQuota,
 }
 
-struct Drag {
-    /// Pointer offset inside the window when the drag started.
-    offset: (f64, f64),
-    /// Pointer position in monitor pixels.
-    position: (f64, f64),
+/// Drag and throw, tracked from GTK's pointer events.
+///
+/// The page cannot move a layer surface, and its own pointer events never
+/// deliver the motion stream here, so the gesture lives in the shell.
+struct NativeDrag {
+    /// Pointer position inside the surface when the press started.
+    origin: (f64, f64),
+    /// Margins when the press started.
+    base: (f64, f64),
+    active: bool,
     tracker: VelocityTracker,
 }
 
@@ -70,7 +75,7 @@ struct Host {
     /// only allowed to grow within one size, which stops the wrap/shrink
     /// feedback loop between the dock height and the window height.
     content_height_for: Option<u32>,
-    drag: Option<Drag>,
+    native_drag: Option<NativeDrag>,
     momentum: Option<Momentum>,
     commands: Sender<BackendCommand>,
 }
@@ -266,10 +271,6 @@ fn apply_size(host: &mut Host) {
     move_to(host, x, y);
 }
 
-fn margins(host: &Host) -> (f64, f64) {
-    host.position
-}
-
 /// The size to clamp against: the requested size and the size GTK actually
 /// allocated, whichever is larger. A layer surface can lag one frame behind a
 /// resize, and clamping with a stale (smaller) size would push the pet off
@@ -379,6 +380,69 @@ fn show_panel(host: Rc<RefCell<Host>>) {
 
 fn close_menu(host: &Host) {
     bridge::emit(&host.view, "menu", &Value::Null);
+}
+
+/// Press/move/release from GTK itself: WebKit's own gesture controllers claim
+/// button sequences before plain `button-press-event` handlers run, so the
+/// press comes from a competing `GestureMultiPress` while motion arrives
+/// through the normal signal.
+fn wire_native_drag(host: &Rc<RefCell<Host>>, view: &webkit2gtk::WebView) {
+    view.add_events(gtk::gdk::EventMask::POINTER_MOTION_MASK);
+
+    let press = gtk::GestureMultiPress::new(view);
+    press.set_button(1);
+    {
+        let host = host.clone();
+        press.connect_pressed(move |_gesture, _n_press, x, y| {
+            let mut host = host.borrow_mut();
+            if host.settings.locked {
+                return;
+            }
+            host.momentum = None;
+            host.native_drag = Some(NativeDrag {
+                origin: (x, y),
+                base: host.position,
+                active: false,
+                tracker: VelocityTracker::new(),
+            });
+        });
+    }
+    {
+        let host = host.clone();
+        press.connect_released(move |_gesture, _n_press, _x, _y| {
+            let mut host = host.borrow_mut();
+            let Some(drag) = host.native_drag.take() else { return };
+            if !drag.active {
+                return;
+            }
+            let now = monotonic_ms();
+            let (vx, vy) = drag.tracker.velocity(now);
+            if drag.tracker.is_recent(now) && (vx.abs() > 200.0 || vy.abs() > 200.0) {
+                let (x, y) = host.position;
+                host.momentum = Some(Momentum::new(x, y, vx, vy, now));
+            }
+            persist(&mut host);
+        });
+    }
+
+    {
+        let host = host.clone();
+        view.connect_motion_notify_event(move |_view, event| {
+            let (x, y) = event.position();
+            let mut host = host.borrow_mut();
+            let Some(drag) = host.native_drag.as_mut() else { return gtk::glib::Propagation::Proceed };
+            if !drag.active {
+                if (x - drag.origin.0).hypot(y - drag.origin.1) <= 5.0 {
+                    return gtk::glib::Propagation::Proceed;
+                }
+                drag.active = true;
+            }
+            drag.tracker.push(monotonic_ms(), x, y);
+            let target = (drag.base.0 + (x - drag.origin.0), drag.base.1 + (y - drag.origin.1));
+            move_to(&mut host, target.0, target.1);
+            gtk::glib::Propagation::Proceed
+        });
+    }
 }
 
 fn handle_menu_action(host: &Rc<RefCell<Host>>, id: &str) {
@@ -546,47 +610,6 @@ fn handle_message(host: Rc<RefCell<Host>>, source: &webkit2gtk::WebView, message
                 layer::set_input_region(&window, &rects);
             }
         }
-        "drag-start" => {
-            let x = message.get("x").and_then(Value::as_f64).unwrap_or(0.0);
-            let y = message.get("y").and_then(Value::as_f64).unwrap_or(0.0);
-            let mut host = host.borrow_mut();
-            if host.settings.locked {
-                return;
-            }
-            let (margin_x, margin_y) = margins(&host);
-            host.momentum = None;
-            host.drag = Some(Drag {
-                offset: (x, y),
-                position: (margin_x as f64 + x, margin_y as f64 + y),
-                tracker: VelocityTracker::new(),
-            });
-        }
-        "drag-move" => {
-            let dx = message.get("dx").and_then(Value::as_f64).unwrap_or(0.0);
-            let dy = message.get("dy").and_then(Value::as_f64).unwrap_or(0.0);
-            let t = message.get("t").and_then(Value::as_f64).unwrap_or(0.0) as i64;
-            let mut host = host.borrow_mut();
-            let Some(drag) = host.drag.as_mut() else { return };
-            drag.position.0 += dx;
-            drag.position.1 += dy;
-            drag.tracker.push(t, drag.position.0, drag.position.1);
-            let (offset_x, offset_y) = drag.offset;
-            let target = (drag.position.0 - offset_x, drag.position.1 - offset_y);
-            move_to(&mut host, target.0, target.1);
-        }
-        "drag-end" => {
-            let t = message.get("t").and_then(Value::as_f64).unwrap_or(0.0) as i64;
-            let mut host = host.borrow_mut();
-            let Some(drag) = host.drag.take() else { return };
-            let (margin_x, margin_y) = margins(&host);
-            if drag.tracker.is_recent(t) {
-                let (vx, vy) = drag.tracker.velocity(t);
-                if vx.abs() > 200.0 || vy.abs() > 200.0 {
-                    host.momentum = Some(Momentum::new(margin_x as f64, margin_y as f64, vx, vy, monotonic_ms()));
-                }
-            }
-            persist(&mut host);
-        }
         "ready" => {
             let host_ref = host.borrow();
             let state = snapshot(&host_ref);
@@ -695,7 +718,7 @@ fn main() {
         inset: (left_inset, top_inset),
         content_height: None,
         content_height_for: None,
-        drag: None,
+        native_drag: None,
         momentum: None,
         commands: command_tx.clone(),
     }));
@@ -704,6 +727,7 @@ fn main() {
         let host = host.clone();
         bridge::on_message(&page, move |source, message| handle_message(host.clone(), source, message));
     }
+    wire_native_drag(&host, &page.view);
 
     // Initial placement: saved position, else bottom-right of the monitor.
     {
