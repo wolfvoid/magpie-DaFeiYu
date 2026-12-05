@@ -80,7 +80,16 @@ Windows 版没有代码签名。若 SmartScreen 拦截，请先核对下载来�
 
 App 使用本地 ad-hoc 签名，没有 Apple Developer ID 签名或公证。若 macOS 拦截，请先核对下载来源，再到「系统设置 → 隐私与安全性」选择「仍要打开」；不要关闭 Gatekeeper。
 
-**要求：Windows 10+ x64，或 Apple Silicon Mac（M 系列），macOS 12+。** 不支持 Intel Mac 或 Linux 桌面；Linux 仅用于 CI 单元测试。
+**要求：Windows 10+ x64，或 Apple Silicon Mac（M 系列），macOS 12+。** 下载的 App 不支持 Intel Mac 或 Linux 桌面。
+
+**Linux（实验性，原生 Wayland）**：仓库里另有 `linux/` 外壳，用 GTK3 + gtk-layer-shell + WebKitGTK 4.1 加载**同一份** `src/pet.html`、`src/pet.css`、`src/pet.mjs`，把桌宠做成 layer-shell 覆盖层而不是窗口：不进 alt-tab、不被平铺、不抢键盘焦点、按实际绘制区域点击穿透。源码运行，没有安装包，需要在支持 `wlr-layer-shell` 的合成器（Hyprland、sway、KDE 等）上自己编译：
+
+```sh
+cargo build --release --manifest-path linux/Cargo.toml
+DAFEIYU_ROOT="$PWD" ./linux/target/release/BlueDaFeiYu
+```
+
+细节、已验证项与已知限制见 [`docs/linux-native.md`](docs/linux-native.md)。不想用原生 Wayland 的话，Electron 版可以在 XWayland 下跑：`npm start -- --ozone-platform=x11`。
 
 ### Magpie 页面
 

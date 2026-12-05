@@ -6,6 +6,7 @@
 
 - 单一共享代码库，同时服务 Windows 10+ x64 与 Apple Silicon Mac（macOS 12+）；禁止平台分支或分叉。
 - 主界面、动画、请求灯泡、额度面板与 Magpie 本地读取共用同一份 `src/` 代码；平台差异只允许集中在安装脚本、应用数据目录、托盘图标/菜单外观、打包与签名。
+- 另有实验性的原生 Wayland 外壳在 `linux/`（GTK3 + gtk-layer-shell + WebKitGTK 4.1），它是**另一套窗口层**，同样加载同一份 `src/pet.html|pet.css|pet.mjs|panel.html|panel.js`，不得复制或改写这些共享 UI；平台差异只能落在 `linux/src/` 内部。它不参与 Electron 打包，`scripts/package.mjs` 的目标平台不变，Electron 版在 Windows/macOS 上的行为不受影响。
 - Magpie 本地配置沿用官方同一路径 `~/.config/magpie/settings.json`（遵循 `XDG_CONFIG_HOME`），Windows 与 macOS 一致；不要按平台拆配置路径。
 - 「打开 Magpie」在 Windows 依次查找 `%LOCALAPPDATA%\Programs\magpie\magpie.exe`、`%LOCALAPPDATA%\magpie\magpie.exe` 与 Program Files；macOS 查找 `/Applications/magpie.app` 与 `~/Applications/magpie.app`。
 - 托盘图标：Windows 用 PNG，macOS 沿用 emoji 标题。
@@ -26,6 +27,7 @@
 ## 验证与诚实性
 
 - 单元测试由 CI 在 Windows / macOS / Linux 运行；打包由 CI 在 macOS（Apple Silicon）与 Windows（x64）完成。
+- `linux/` 的测试是 Rust 侧 `cargo test --manifest-path linux/Cargo.toml`；共享 UI 的 Node 测试仍然只有一套 `npm test`。
 - 只在代理实际运行过的操作系统上描述界面验证；发布说明只写计划中的改动，不写未执行的测试结果。
 - 安装方式如有出入，由主线维护者统一后再改文档，避免文档自相矛盾。
 
