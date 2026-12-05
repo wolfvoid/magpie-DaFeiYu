@@ -12,6 +12,7 @@
 mod bridge;
 mod layer;
 mod serve;
+mod tray;
 
 use gtk::prelude::*;
 use serde_json::{json, Value};
@@ -76,6 +77,7 @@ struct Host {
     /// feedback loop between the dock height and the window height.
     content_height_for: Option<u32>,
     native_drag: Option<NativeDrag>,
+    tray: Option<tray::Tray>,
     /// Latest pointer position inside the surface, from GTK motion events.
     pointer: (f64, f64),
     momentum: Option<Momentum>,
@@ -478,6 +480,21 @@ fn wire_native_drag(host: &Rc<RefCell<Host>>, view: &webkit2gtk::WebView) {
     }
 }
 
+fn refresh_tray(host: &Host) {
+    let Some(tray) = &host.tray else { return };
+    tray.refresh(
+        &[
+            ("toggle:followTasks", host.settings.follow_tasks),
+            ("toggle:showBulbs", host.settings.show_bulbs),
+            ("toggle:showQuotas", host.settings.show_quotas),
+            ("toggle:active", host.settings.active),
+            ("toggle:paused", host.settings.paused),
+            ("toggle:locked", host.settings.locked),
+        ],
+        host.window.is_visible(),
+    );
+}
+
 fn handle_menu_action(host: &Rc<RefCell<Host>>, id: &str) {
     if let Some(name) = id.strip_prefix("action:") {
         let name = name.to_string();
@@ -499,6 +516,7 @@ fn handle_menu_action(host: &Rc<RefCell<Host>>, id: &str) {
             let settings = host.settings.to_json();
             let _ = host.settings.save();
             broadcast(&host, "settings", &settings);
+            refresh_tray(&host);
         }
         return;
     }
@@ -512,6 +530,7 @@ fn handle_menu_action(host: &Rc<RefCell<Host>>, id: &str) {
                 let settings = host.settings.to_json();
                 let _ = host.settings.save();
                 broadcast(&host, "settings", &settings);
+                refresh_tray(&host);
             }
         }
         return;
@@ -529,13 +548,14 @@ fn handle_menu_action(host: &Rc<RefCell<Host>>, id: &str) {
             return;
         }
         "recenter" => recenter(&mut host.borrow_mut()),
-        "hide" => {
+        "visibility" | "hide" => {
             let host = host.borrow();
             if host.window.is_visible() {
                 host.window.hide();
             } else {
                 host.window.show_all();
             }
+            refresh_tray(&host);
         }
         "quit" => {
             persist(&mut host.borrow_mut());
@@ -592,6 +612,7 @@ fn handle_message(host: Rc<RefCell<Host>>, source: &webkit2gtk::WebView, message
                 }
                 let _ = host.settings.save();
                 broadcast(&host, "settings", &settings);
+                refresh_tray(&host);
             }
         }
         "resize" => {
@@ -757,6 +778,7 @@ fn main() {
         content_height: None,
         content_height_for: None,
         native_drag: None,
+        tray: None,
         pointer: (0.0, 0.0),
         momentum: None,
         commands: command_tx.clone(),
@@ -782,6 +804,17 @@ fn main() {
 
     window.show_all();
     window.set_keep_above(true);
+
+    {
+        let host_for_tray = host.clone();
+        let action: Rc<dyn Fn(&str)> = Rc::new(move |id: &str| {
+            handle_menu_action(&host_for_tray, id);
+        });
+        let tray = tray::Tray::new(&root.join("assets"), action);
+        let mut host_ref = host.borrow_mut();
+        host_ref.tray = tray;
+        refresh_tray(&host_ref);
+    }
     publish_origin(&host.borrow());
 
     let port = magpie::resolve_port();
@@ -862,6 +895,30 @@ fn main() {
             let script = script.to_string();
             glib::timeout_add_seconds_local(seconds, move || {
                 bridge::run(&host.borrow().view, &script);
+                glib::ControlFlow::Continue
+            });
+        }
+        // Momentum is the one path a pointer-less session cannot reach: kick it
+        // directly so the timer, the margins and the stop condition run for real.
+        {
+            let host = host.clone();
+            glib::timeout_add_seconds_local(17, move || {
+                let mut host_ref = host.borrow_mut();
+                let (x, y) = host_ref.position;
+                let now = monotonic_ms();
+                if std::env::var_os("DAFEIYU_DEBUG").is_some() {
+                    eprintln!("selftest: throw from {x:.0},{y:.0}");
+                }
+                host_ref.momentum = Some(Momentum::new(x, y, -1200.0, -600.0, now));
+                glib::ControlFlow::Continue
+            });
+        }
+        {
+            let host = host.clone();
+            glib::timeout_add_seconds_local(21, move || {
+                if std::env::var_os("DAFEIYU_DEBUG").is_some() {
+                    eprintln!("selftest: after throw at {:?}", host.borrow().position);
+                }
                 glib::ControlFlow::Continue
             });
         }

@@ -87,6 +87,8 @@ App 使用本地 ad-hoc 签名，没有 Apple Developer ID 签名或公证。若
 ```sh
 cargo build --release --manifest-path linux/Cargo.toml
 DAFEIYU_ROOT="$PWD" ./linux/target/release/BlueDaFeiYu
+# 或者装进 ~/.local/share 并生成菜单项（--autostart 同时开机自启）
+./linux/install.sh
 ```
 
 细节、已验证项与已知限制见 [`docs/linux-native.md`](docs/linux-native.md)。不想用原生 Wayland 的话，Electron 版可以在 XWayland 下跑：`npm start -- --ozone-platform=x11`。

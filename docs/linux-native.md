@@ -12,18 +12,19 @@ Electron 在原生 Wayland 下不能被定位，`setIgnoreMouseEvents` 在 Linux
 | `preload.cjs` + IPC | 注入的 `preload.js`：`window.webkit.messageHandlers.pet` ⇄ `window.pet` |
 | 主进程读 `127.0.0.1:3425` | `src/magpie.rs`（`src/magpie.mjs` 的 Rust 移植） |
 | 原生 `Menu` 弹出菜单 | 页面内 DOM 菜单（layer surface 不能弹 GTK 菜单） |
-| 托盘图标 | 暂无（见「已知限制」） |
+| Electron 托盘 | `libappindicator3` 的 StatusNotifierItem，菜单项与页面菜单共用同一套 action id |
 
 ## 依赖
 
 - GTK 3.24+、`gtk-layer-shell`（GTK3 版）、WebKitGTK 4.1（`webkit2gtk-4.1` > 2.40）、GStreamer 及 VP8/VP9 alpha 解码插件
+- `libappindicator3`（可选，只用于托盘图标；缺了也能跑，退出改走页面菜单）
 - Rust 1.75+
 - 合成器需支持 `wlr-layer-shell`（Hyprland、sway、KDE 等）
 
 Arch 上的安装：
 
 ```sh
-sudo pacman -S --needed gtk3 gtk-layer-shell webkit2gtk-4.1 gst-plugins-good gst-plugins-bad rust
+sudo pacman -S --needed gtk3 gtk-layer-shell webkit2gtk-4.1 gst-plugins-good gst-plugins-bad libappindicator-gtk3 rust
 ```
 
 > 没有用 GTK4 + WebKitGTK 6.0：WebKitGTK 6.0 目前不在 Arch 主仓库，且 GTK3 版 `gtk-layer-shell` 与 `webkit2gtk-4.1` 已经在系统里，`linux/` 不需要改动系统依赖即可构建。
@@ -41,6 +42,14 @@ DAFEIYU_ROOT="$PWD" ./linux/target/release/BlueDaFeiYu
 ```
 
 `DAFEIYU_ROOT` 只是方便从源码运行；缺省时会从可执行文件向上找 `src/pet.html`，所以把 `BlueDaFeiYu`、`src/`、`assets/` 放一起也能直接跑。
+
+装进用户目录（菜单项 + 可选自启，不需要 root）：
+
+```sh
+./linux/install.sh                 # 装到 ~/.local/share/magpie-DaFeiYu
+./linux/install.sh --autostart     # 同时设置开机自启
+./linux/install.sh --uninstall     # 移除程序，保留设置
+```
 
 环境变量：
 
@@ -68,8 +77,10 @@ DAFEIYU_ROOT="$PWD" ./linux/target/release/BlueDaFeiYu
 - 点击穿透实现：`WAYLAND_DEBUG=1` 抓到 `wl_compositor.create_region` / `wl_region.add(x,y,w,h)` / `wl_surface.set_input_region()`，坐标来自页面实测矩形
 
 - 指针：点击（换动作、底栏按钮、菜单项）与按住拖动鱼身都可用
+- 甩动：`DAFEIYU_SELFTEST=1` 里注入一次 `(-1200,-600)` 的释放速度，桌宠滑出 963 px、撞顶边后反弹下落并停住（`selftest: throw from …` → 位置从 1488,38 到 525,333）
+- 托盘：`org.kde.StatusNotifierWatcher` 里注册出 `blue_dafeiyu` 一项，`Title`/`Menu`/`Status` 正常，waybar 的 tray 模块直接显示
 
-**没能自动验证**：甩出后的动量弹跳。这台机器没有 `/dev/uinput`，`xdotool` 的 XTEST 合成事件不会转发给原生 Wayland 客户端，`hyprctl dispatch movecursor` 只移动光标不产生按钮事件，所以"快速拖到边缘松手会不会弹跳"只能手动试；数学部分（16ms 步进、`vx*-0.65`/`vy*-0.55` 反弹、4.5 秒或低速停止）在 `linux/src/drag.rs` 有单元测试。
+**没法用真实鼠标自动验证的部分**：甩动的手感（这台机器没有 `/dev/uinput`，`xdotool` 的 XTEST 合成事件不会转发给原生 Wayland 客户端，`hyprctl dispatch movecursor` 只移动光标不产生按钮事件）。路径本身已用注入速度验证过，参数与 Electron 版一致（16ms 步进、`vx*-0.65`/`vy*-0.55` 反弹、4.5 秒或低速停止）。
 
 ### 拖拽为什么拆成三段
 
@@ -86,8 +97,9 @@ DAFEIYU_ROOT="$PWD" ./linux/target/release/BlueDaFeiYu
 
 ## 已知限制
 
-- 没有托盘图标：退出/菜单都通过右键或「⋯」按钮里的 DOM 菜单。系统级托盘需要在 Rust 侧接 StatusNotifier，尚未实现。
 - 陪伴面板没有窗口装饰，用 **Esc** 关闭（`panel-close` 消息）。
+- 托盘菜单里的「点播全部动作」会打开页面内菜单（动作列表在页面上滚动，比 dbusmenu 子菜单更好用）。
+- 托盘图标用的是 `assets/tray-icon.png`（`npm run build` 从 `magpie/icon.png` 生成），没有单独的 Wayland 尺寸变体。
 - 只支持 layer-shell 合成器；不支持的合成器会直接退出并提示改用 Electron 版的 `--ozone-platform=x11`。
 - Electron 版的 Magpie 插件页（`magpie/`）与本外壳无关。
 - Windows/macOS 行为完全不变：`linux/` 不参与 Electron 打包，`scripts/package.mjs` 的目标平台没有变化。
